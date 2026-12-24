@@ -1,4 +1,4 @@
 interface:
-  display_name: "大头表情接力 · 人物和宠物"
-  short_description: "保留人物或宠物的真实长相，让大头小身的主角跟着六枚贴纸变表情"
-  default_prompt: "用 $emoji-face-switch 把图1的主角做成写实大头小身的六连表情视频，保留本人或宠物的真实特征。"
+  display_name: "表情接力 · 人物和宠物"
+  short_description: "从一张人物或宠物原照直接生成六种表情，跟着贴纸切换成竖屏视频"
+  default_prompt: "用 $emoji-face-switch 保持图1人物或宠物的原比例，一次生成六种表情并合成表情接力视频。"

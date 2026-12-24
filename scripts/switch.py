@@ -1,4 +1,4 @@
-"""Plan matching human or pet expression edits and assemble a 12.2 s relay."""
+"""Plan independent portrait edits and assemble a 12.2 second emoji relay."""
 
 import argparse
 from bisect import bisect_right
@@ -11,14 +11,73 @@ import tempfile
 
 from PIL import Image, ImageFilter, ImageOps
 
-from prompts import KINDS, MODEL, base_prompt, request
-
 
 FPS, FRAMES = 30, 366
 W, H = 720, 1280
 CUTS = (34, 90, 145, 201, 256, 311)
 ROWS = (.203, .306, .408, .514, .624, .730)
 SHEET = Path(__file__).resolve().parents[1] / 'assets' / 'faces.png'
+EDIT = (
+    ('露齿大笑', '眼尾弯起，脸颊自然上提，嘴角向两边扬起，开口笑出一排符合年龄的牙齿。'),
+    ('气鼓鼓', '两侧眉头向鼻梁下压，眉心蹙起，直视镜头，闭紧嘴唇，嘴角明显下撇。保持原肤色。'),
+    ('翻白眼', '头不动，两眼同时往上方看，虹膜上缘被上眼睑遮住，下方露眼白。瞳孔清楚、有焦点，嘴唇抿平。'),
+    ('吃惊', '双眉抬高，双眼睁圆看镜头，下巴自然下落，嘴巴张成清晰的竖向 O 形。双手保持原处。'),
+    ('眨眼吐舌', '画面左边的眼睛笑着闭紧，另一眼睁开，嘴角扬起，自然伸出一小截粉色舌头，俏皮做鬼脸。'),
+    ('委屈含泪', '眉头向内上方抬起，双眼湿润有泪光，下眼睑蓄着薄薄的泪水，嘴角下垂，下唇轻轻前噘，快要哭了。'),
+)
+
+
+KINDS = {'person': '人物', 'cat': '猫咪', 'dog': '狗狗', 'pet': '宠物'}
+CAT = (
+    '两眼满足地眯成弧线，胡须垫微微鼓起，胡须向前展开，嘴微张，像在开心地喵叫。',
+    '耳朵略向两侧压低成飞机耳，眼神锐利，鼻口收紧，闭嘴气鼓鼓，不龇牙。',
+    '头不动，两眼一起瞟向正上方，眼睑半垂，嘴闭紧，保留猫的瞳孔形状和虹膜颜色。',
+    '两耳朝前，双眼睁圆，瞳孔略微扩大，胡须前伸，小嘴自然张开，像突然听见响声。',
+    '画面左眼眯闭，另一眼仍睁着，嘴缝间只露出一小点猫舌，像被抓拍到的吐舌瞬间。',
+    '双眼从下往上望，眼里有湿润的高光，耳朵略向两旁放松，胡须垂下，嘴轻轻合上。',
+)
+DOG = (
+    '双眼放松眯起，口角自然向后拉，嘴巴轻张，舌头松松地搭在下齿前，像开心地轻喘。',
+    '耳根向后收，眼神微眯，嘴巴抿紧，吻部有一点紧绷，像在闹小脾气，不龇牙。',
+    '头保持原位，双眼向上瞟，嘴巴合拢，眼白只露出自然的一点，显得很无奈。',
+    '两侧耳根警觉地提起，眼睛睁圆，嘴巴突然微张，像听见零食袋响。垂耳仍保持下垂。',
+    '画面左眼眨起，另一眼睁开，嘴巴轻合，只有舌尖调皮地从一侧嘴角探出。',
+    '两眼抬起来看镜头，内眼角上方微微抬起，耳根向后贴，眼里有柔亮反光，嘴自然合上。',
+)
+PET = (
+    '眼神放松明亮，以这个物种自然的眼睑、耳朵或喙部变化表现开心。',
+    '目光收紧，口部合拢，用该物种自然的耳位或面部细微变化表现气鼓鼓。',
+    '视线尽量上移，口部放松，像在无语地望天。眼球活动受限时只改变注意的方向。',
+    '眼神突然警觉，耳朵或冠羽按物种特性竖起，嘴或喙微微张开。',
+    '能眨眼则单眼轻眨，能自然吐舌才露一点舌尖。否则用一侧耳朵、须或头羽的小动作表现俏皮。',
+    '眼神柔软，眼内有自然反光，口部收住，原有耳朵或头羽轻垂，显得委屈。',
+)
+PET_ACTIONS = {'cat': CAT, 'dog': DOG, 'pet': PET}
+PET_LABELS = ('开心', '气鼓鼓', '无语望天', '吃惊', '调皮', '委屈巴巴')
+
+
+def request(n, person, kind='person'):
+    if kind in PET_ACTIONS:
+        action = PET_ACTIONS[kind][n-1]
+        prompt = (
+            f'以图1原照作局部表情编辑，只改变{person}的表情。{action}'
+            '在该物种正常的活动范围内把表情做得鲜明，只使用原本具有的器官。'
+            '保留同一只动物的物种、体型、头身比例、左右花纹、眼色、耳形、鼻口或喙的形状、'
+            '毛发或羽鳞细节、项圈和配饰。固定头部位置、朝向、身体姿势、爪尾、背景和其他主体。'
+            '保持真实光影、原照片画幅与取景。不要添加人眉、人牙、人手、卡通泪滴、贴纸、文字或拼图。'
+            '只输出一张完整照片。'
+        )
+        return dict(id=n, expression=PET_LABELS[n-1], prompt=prompt)
+
+    name, action = EDIT[n-1]
+    prompt = (
+        f'以图1原照作局部表情编辑，只改变{person}的面部表情。{action}'
+        '表情鲜明，符合原照的年龄、五官比例和真实肌肉运动。保留本人身份、脸型、皮肤纹理、'
+        '头发和配饰。锁定头部朝向、角度和大小，保留手指与脸的遮挡关系、姿势、衣物、'
+        '其他人、背景和光影。保持输入照片画幅与取景，输出一张完整照片。'
+        '不要换人、美颜、放大眼球、增加手、添加表情贴纸、文字、边框或拼图。'
+    )
+    return dict(id=n, expression=name, prompt=prompt)
 
 
 def parse_face(value):
@@ -27,7 +86,7 @@ def parse_face(value):
     except ValueError:
         raise ValueError('--face 格式为 cx,cy,w,h') from None
     if not (0 < w <= 1 and 0 < h <= 1 and w/2 <= cx <= 1-w/2 and h/2 <= cy <= 1-h/2):
-        raise ValueError('脸框须完整落在底图内，坐标按底图宽高归一化。')
+        raise ValueError('脸框须完整落在原图内，坐标按原图宽高归一化。')
     return [cx, cy, w, h]
 
 
@@ -169,77 +228,46 @@ def encode(files, box, audio, out):
         video.replace(out)
 
 
-def prepare(args, work, out):
-    source, state_path = work/'original.img', work/'state.json'
-    if not state_path.exists():
-        if not args.source or out.exists():
-            raise ValueError('首次运行请给出 --source 图1和新的 --job 目录。')
-        kind = args.kind or 'person'
-        subject = args.subject or ('画面中的主要' + KINDS[kind])
-        state = dict(size=read(args.source).size, face=None, kind=kind, subject=subject,
-                     style=args.style or 'big-head')
-        save_copy(args.source, source)
-        state['source_hash'] = digest(source)
-        write_json(state_path, state)
-    state = json.loads(state_path.read_text(encoding='utf-8'))
-    if 'style' not in state:
-        # Older jobs already have expression images based on the original.
-        state.update(style='original', kind='person', subject=state['person'])
-    if (digest(source) != state['source_hash'] or
-            (args.source and digest(args.source) != state['source_hash']) or
-            any(getattr(args, k) and getattr(args, k) != state[k] for k in ('kind', 'style', 'subject'))):
-        raise ValueError('原照、主角或风格发生变化，请用新 --job，避免串图。')
-
-    base = source
-    if state['style'] == 'original':
-        if args.base:
-            raise ValueError('原比例模式直接使用图1，请省略 --base。')
-        state['base_hash'] = state['source_hash']
-    else:
-        base = work/'base.img'
-        if 'base_hash' in state:
-            if digest(base) != state['base_hash'] or (args.base and digest(args.base) != state['base_hash']):
-                raise ValueError('底图已更换，请用新 --job，不能串用原任务的表情。')
-        elif not args.base:
-            if args.add or args.looks:
-                raise ValueError('请先传 --base 写实大头小身底图，再接收表情图。')
-            return state, None
-        else:
-            if digest(args.base) == state['source_hash']:
-                raise ValueError('请传图1编辑后的大头小身底图，保留原比例请使用 --style original 新建任务。')
-            state['size'] = read(args.base).size
-            save_copy(args.base, base)
-            state['base_hash'] = digest(base)
-    if args.face:
-        face = parse_face(args.face)
-        if state['face'] and state['face'] != face:
-            raise ValueError('脸框已变更，请新建任务，避免贴纸错位。')
-        state['face'] = face
-    write_json(state_path, state)
-    return state, base
-
-
 def run(args):
     root = args.job.resolve()
     work, out = root / 'work', root / 'outputs' / 'final.mp4'
     work.mkdir(parents=True, exist_ok=True)
-    receipt, track = work/'done.json', work/'track.media'
-    state, base = prepare(args, work, out)
-    if args.audio:
-        save_copy(args.audio, track)
-    audio = track if track.exists() else None
-    if base is None:
-        return dict(status='needs_base', kind=state['kind'], model_preference=MODEL,
-                    reference_path=str(work/'original.img'), prompt=base_prompt(state),
-                    next_action='从图1生成并检查底图。用同一 --job 传 --base 底图路径和底图的 --face。',
-                    publish_file_paths=[])
+    source, state_path, receipt = work/'original.img', work/'state.json', work/'done.json'
+    face = parse_face(args.face) if args.face else None
+    if not state_path.exists():
+        if not args.source or out.exists():
+            raise ValueError('首次运行请给出 --source 原照和新的 --job 目录。')
+        kind = args.kind or 'person'
+        state = dict(size=read(args.source).size, face=face, kind=kind, style='original',
+                     subject=args.subject or ('画面中的主要' + KINDS[kind]))
+        save_copy(args.source, source)
+        state['source_hash'] = digest(source)
+        write_json(state_path, state)
+    state = json.loads(state_path.read_text(encoding='utf-8'))
+    # Original single-photo jobs predate the pet selector. Keep their saved slots.
+    if 'person' in state:
+        state.update(kind='person', subject=state['person'], style='original')
+    if state.get('style') != 'original':
+        if any(work.glob('look-*.img')) or out.exists():
+            raise ValueError('旧任务使用了不同的构图。请用新 --job 和图1直接生成六种表情。')
+        # An interrupted two-step job with no expressions can resume from image 1.
+        state.update(size=read(source).size, style='original', face=face)
+        state.pop('base_hash', None)
+    if (digest(source) != state['source_hash'] or (args.source and digest(args.source) != state['source_hash'])
+            or (face and state['face'] and face != state['face'])
+            or (args.kind and args.kind != state['kind'])
+            or (args.subject and args.subject != state['subject'])):
+        raise ValueError('原照、主角或脸框发生变化，请用新 --job，避免串图。')
+    if face:
+        state['face'] = face
+    write_json(state_path, state)
 
     slots = {i: work/f'look-{i}.img' for i in range(1, 7)}
     incoming = list(enumerate(args.looks, 1)) if args.looks else args.add or []
     ids = [int(i) for i, _ in incoming]
     if len(ids) != len(set(ids)) or any(i not in slots for i in ids):
         raise ValueError('--add 需用 1 到 6 的编号，同一次提交不能重复。')
-    keys = {0: state['base_hash']}
+    keys = {0: state['source_hash']}
     keys.update({i: digest(path) for i, path in slots.items() if path.is_file()})
     errors = {}
     for i, (_, file) in zip(ids, incoming):
@@ -248,34 +276,35 @@ def run(args):
             key = digest(path)
             if keys.get(i) == key:
                 continue
-            if key == state['source_hash'] or key in keys.values():
-                raise ValueError('与图1、底图或其他编号文件相同，请检查素材。')
+            if key in keys.values():
+                raise ValueError('与原照或其他编号文件相同，请检查素材。')
             iw, ih = read(path).size
             w, h = state['size']
             if abs(iw*h/(ih*w)-1) > .03:
-                raise ValueError('与底图画幅不符，请取同构图单张照片。')
+                raise ValueError('与原照比例不符，请取同构图单张照片。')
             save_copy(path, slots[i])
             keys[i] = key
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             errors[i] = str(exc)
-    pending = [request(i, state) for i in slots if i not in keys or i in errors]
+    track = work/'track.media'
+    if args.audio:
+        save_copy(args.audio, track)
+    audio = track if track.exists() else None
+    pending = [request(i, state['subject'], state['kind']) for i in slots if i not in keys or i in errors]
     if pending:
-        return dict(status='needs_images', kind=state['kind'], style=state['style'],
-                    model_preference=MODEL, reference_path=str(base),
-                    pending=pending, errors=errors, publish_file_paths=[])
+        return dict(status='needs_images', model_preference='Seedream 5.0 Pro',
+                    style='original', kind=state['kind'], reference_path=str(source),
+                    batch_size=len(pending), pending=pending, errors=errors,
+                    next_action='所有编号都用同一张图1。一次提交全部未发起的独立任务，已提交的查进度，收齐六张后合成。',
+                    publish_file_paths=[])
 
-    inputs = [base, *slots.values()]
-    # A host without a measured face box still needs room for the enlarged head.
-    face = state['face']
-    if not face and state['style'] == 'big-head':
-        face = [.53, .36, .56, .35]
-    fingerprint = [keys[i] for i in range(7)] + [digest(audio) if audio else None, face]
+    inputs = [source, *slots.values()]
+    fingerprint = [keys[i] for i in range(7)] + [digest(audio) if audio else None, state['face']]
     if not (receipt.is_file() and out.is_file()
             and json.loads(receipt.read_text(encoding='utf-8')) == fingerprint):
-        encode(inputs, face, audio, out)
+        encode(inputs, state['face'], audio, out)
         write_json(receipt, fingerprint)
-    return dict(status='success', kind=state['kind'], style=state['style'],
-                size=[W, H], fps=FPS, frames=FRAMES, seconds=FRAMES/FPS,
+    return dict(status='success', kind=state['kind'], style='original', size=[W, H], fps=FPS, frames=FRAMES, seconds=FRAMES/FPS,
                 cut_frames=CUTS, audio=bool(audio), publish_file_paths=[str(out)])
 
 
@@ -283,11 +312,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--job', required=True, type=Path, help='本次独立工作目录，可续接')
     parser.add_argument('--source', type=Path, help='首次运行提供原图')
-    parser.add_argument('--kind', choices=KINDS, help='主角类型，pet 适合其他宠物')
-    parser.add_argument('--subject', '--person', help='主角位置、物种和辨识特征')
-    parser.add_argument('--style', choices=('big-head', 'original'), help='默认写实大头小身，可选保留原比例')
-    parser.add_argument('--base', type=Path, help='首次生成的写实大头小身底图，作为六次编辑的共同输入')
-    parser.add_argument('--face', help='底图正向显示时脸框的归一化 cx,cy,w,h')
+    parser.add_argument('--face', help='原图正向显示时脸框的归一化 cx,cy,w,h')
+    parser.add_argument('--kind', choices=KINDS, help='人物 person，猫 cat，狗 dog，其他宠物 pet')
+    parser.add_argument('--subject', '--person', help='主角的位置、物种和辨识特征')
+    parser.add_argument('--style', choices=('original',), help=argparse.SUPPRESS)
     parser.add_argument('--audio', type=Path, help='可选，本次用户指定的本地音频或含声视频')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--add', action='append', nargs=2, metavar=('ID', 'FILE'))
