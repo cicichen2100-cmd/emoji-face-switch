@@ -1,0 +1,4 @@
+interface:
+  display_name: "表情接力 · 一张照片变六种表情"
+  short_description: "六枚表情依次滑到下巴，照片同步变脸，生成约十二秒竖屏短片"
+  default_prompt: "用 $emoji-face-switch 把我这张照片做成六种表情依次切换的竖屏视频。"
