@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 
 FPS, FRAMES = 30, 366
@@ -20,7 +20,7 @@ SHEET = Path(__file__).resolve().parents[1] / 'assets' / 'faces.png'
 EDIT = (
     ('开怀大笑', '笑到双眼弯成月牙，脸颊高高顶起，嘴角向两侧大幅扬起，嘴巴张开大笑，按本人年龄自然露齿。'),
     ('气鼓鼓', '两侧眉头用力向中间压低，眉心蹙成明显的 V 形，目光直盯镜头，双颊鼓起，双唇紧闭，嘴角用力向下撇。保持原肤色。'),
-    ('翻白眼', '让虹膜上部藏在原上眼睑后，瞳孔靠近上眼睑且仍清晰可见，下方明显露出一弯眼白。'),
+    ('翻白眼', '头不动，两眼同时往上方看，虹膜上缘被上眼睑遮住，下方露眼白。瞳孔清楚、有焦点，嘴唇抿平。'),
     ('大吃一惊', '双眉高高扬起，两眼猛地睁圆，嘴巴大张成清晰的竖向 O 形，像突然被吓了一跳。双手保持原处。'),
     ('眨眼吐舌', '画面左边的眼睛用力闭紧，另一眼明显睁大，咧嘴笑，舌头俏皮地伸出下唇外，舌尖完整可见。'),
     ('委屈含泪', '眉头内侧明显向上收拢，双眼直视镜头，下眼睑蓄满亮晶晶的泪水，嘴角大幅下垂，下唇向前噘起，快哭出来了。'),
@@ -31,7 +31,7 @@ KINDS = {'person': '人物', 'cat': '猫咪', 'dog': '狗狗', 'pet': '宠物'}
 CAT = (
     '双眼开心地眯成两道弧线，胡须垫鼓起，胡须扇形展开，张嘴欢快地喵叫。',
     '双耳明显向两侧压平呈飞机耳，眼睛眯窄，目光锐利，胡须收拢，鼻口紧绷，闭嘴气鼓鼓，不龇牙。',
-    '两眼的瞳孔中心都明显靠近眼睛上缘，保留猫原有瞳形和虹膜颜色，不额外造出人类眼白。',
+    '头不动，两眼一起瞟向正上方，眼睑半垂，嘴闭紧，保留猫的瞳孔形状和虹膜颜色。',
     '两耳警觉朝前，双眼一下睁得滚圆，胡须前伸，嘴巴惊讶地张开，像突然听到响声。',
     '画面左眼完全眨闭，另一眼睁圆，嘴缝间明显伸出一截粉色猫舌，舌尖清楚可见。',
     '眼神直接对着镜头，双眼水润有亮光，耳朵向两旁垂下，胡须耷拉，嘴紧闭，像可怜巴巴地求抱。',
@@ -39,7 +39,7 @@ CAT = (
 DOG = (
     '双眼眯成笑眼，口角向后舒展，大张嘴快乐地喘气，舌头放松地搭出下齿前方。',
     '耳根紧向后收，双眼眯窄盯住镜头，吻部明显收紧，嘴巴紧闭，一副生闷气的样子，不龇牙。',
-    '瞳孔中心明显接近原眼睛上缘，下方只露出这种狗自然可见的眼白，不改变眼型。',
+    '头保持原位，双眼向上瞟，嘴巴合拢，眼白只露出自然的一点，显得很无奈。',
     '两侧耳根猛地提起，眼睛睁得滚圆，嘴巴突然张开，舌头留在嘴里，像听见零食袋响。垂耳仍保持下垂。',
     '画面左眼完全眨闭，另一眼睁圆，嘴巴合拢，舌尖从一侧嘴角明显探出。',
     '直视镜头，内眼角上方明显提起，耳根后贴，眼睛水汪汪地反光，嘴轻轻合上，神情特别委屈。',
@@ -47,7 +47,7 @@ DOG = (
 PET = (
     '眼神明亮，眼睑愉快地眯起，耳朵舒展或喙张开，像兴奋地打招呼。',
     '目光明显收紧，口部紧闭，耳朵向后收或头羽蓬起，表现气鼓鼓。',
-    '在该物种真实的眼球活动范围内尽量向上转动视线，保留原本的瞳形和眼色，不添加眼白。',
+    '视线尽量上移，口部放松，像在无语地望天。眼球活动受限时只改变注意的方向。',
     '眼睛突然睁圆，耳朵或冠羽警觉地竖起，嘴或喙惊讶地张开。',
     '能眨眼则单眼明显眨闭，能自然吐舌才露出舌尖。否则用一侧耳朵、须或头羽的明显动作表现俏皮。',
     '目光柔软，眼内泛出水润的亮光，口部收住，原有耳朵或头羽明显垂下，显得委屈。',
@@ -57,24 +57,12 @@ PET_LABELS = ('开心', '气鼓鼓', '眼珠上翻', '吃惊', '调皮', '委屈
 
 
 def request(n, person, kind='person'):
-    # Give the gaze edit its own instruction so no whole-face cue can leak in.
-    if n == 3:
-        name, detail = EDIT[2] if kind == 'person' else (PET_LABELS[2], PET_ACTIONS[kind][2])
-        prompt = (
-            f'以图1原照为底，只编辑{person}眼睛内部的视线。'
-            '双眼虹膜和瞳孔一起在原眼眶内同步向正上方转到明显的高位，左右不偏移，大小不变。'
-            + detail +
-            '头部完全定住，保持原来的俯仰、朝向和倾斜，不仰头、不抬下巴、不后仰。'
-            '眼角和眼睑开合不变，眉毛、鼻尖、嘴形、下巴、耳朵和身体都维持图1原样。'
-            '不翻成全白眼，不对眼。保持其余区域、背景、光线、相机位置和画幅完全不变，'
-            '输出一张完整真实照片，无文字、贴纸或拼图。'
-        )
-        return dict(id=n, expression=name, prompt=prompt)
     if kind in PET_ACTIONS:
         action = PET_ACTIONS[kind][n-1]
+        intensity = ('在该物种正常的活动范围内把表情做得鲜明，只使用原本具有的器官。' if n == 3 else
+                     '抓住表情幅度最大的瞬间，缩小到手机屏幕也能一眼看懂。动作符合该物种，只使用原本具有的器官。')
         prompt = (
-            f'以图1原照作局部表情编辑，只改变{person}的表情。{action}'
-            '抓住表情幅度最大的瞬间，缩小到手机屏幕也能一眼看懂。动作符合该物种，只使用原本具有的器官。'
+            f'以图1原照作局部表情编辑，只改变{person}的表情。{action}{intensity}'
             '保留同一只动物的物种、体型、头身比例、左右花纹、眼色、耳形、鼻口或喙的形状、'
             '毛发或羽鳞细节、项圈和配饰。固定头部位置、朝向、身体姿势、爪尾、背景和其他主体。'
             '保持真实光影、原照片画幅与取景。不要添加人眉、人牙、人手、卡通泪滴、贴纸、文字或拼图。'
@@ -83,9 +71,9 @@ def request(n, person, kind='person'):
         return dict(id=n, expression=PET_LABELS[n-1], prompt=prompt)
 
     name, action = EDIT[n-1]
+    intensity = ('表情鲜明，' if n == 3 else '像抓拍到情绪最强烈的瞬间，表情夸张鲜明，缩小到手机屏幕也能一眼看懂。')
     prompt = (
-        f'以图1原照作局部表情编辑，只改变{person}的面部表情。{action}'
-        '像抓拍到情绪最强烈的瞬间，表情夸张鲜明，缩小到手机屏幕也能一眼看懂。'
+        f'以图1原照作局部表情编辑，只改变{person}的面部表情。{action}{intensity}'
         '符合原照的年龄、五官比例和真实肌肉运动。保留本人身份、脸型、皮肤纹理、'
         '头发和配饰。锁定头部朝向、角度和大小，保留手指与脸的遮挡关系、姿势、衣物、'
         '其他人、背景和光影。保持输入照片画幅与取景，输出一张完整照片。'
@@ -94,13 +82,13 @@ def request(n, person, kind='person'):
     return dict(id=n, expression=name, prompt=prompt)
 
 
-def parse_face(value, flag='--face'):
+def parse_face(value):
     try:
         cx, cy, w, h = map(float, value.split(','))
     except ValueError:
-        raise ValueError(f'{flag} 格式为 cx,cy,w,h') from None
+        raise ValueError('--face 格式为 cx,cy,w,h') from None
     if not (0 < w <= 1 and 0 < h <= 1 and w/2 <= cx <= 1-w/2 and h/2 <= cy <= 1-h/2):
-        raise ValueError(f'{flag} 区域须完整落在原图内，坐标按原图宽高归一化。')
+        raise ValueError('脸框须完整落在原图内，坐标按原图宽高归一化。')
     return [cx, cy, w, h]
 
 
@@ -208,24 +196,7 @@ def frames(plates, face):
         yield canvas
 
 
-def gaze_only(original, edit, geometry, eyes):
-    """Keep the original head pose and mouth. Use only aligned eye interiors."""
-    sw, sh, dx, dy = geometry
-    result = original.copy()
-    for cx, cy, w, h in eyes:
-        # Account for the exact shared crop, EXIF orientation and any padding.
-        l, r = (round(dx + sw*(cx + offset*w)) for offset in (-.5, .5))
-        t, b = (round(dy + sh*(cy + offset*h)) for offset in (-.5, .5))
-        if l < 0 or t < 0 or r > W or b > H or min(r-l, b-t) < 3:
-            raise ValueError('眼框太小或位于画外，请核对 --eye 和 --face 的原图坐标。')
-        mask = Image.new('L', (r-l, b-t))
-        ImageDraw.Draw(mask).ellipse((0, 0, r-l-1, b-t-1), fill=255)
-        mask = mask.filter(ImageFilter.GaussianBlur(min(r-l, b-t)*.055))
-        result.paste(edit.crop((l, t, r, b)), (l, t), mask)
-    return result
-
-
-def encode(files, box, audio, out, eyes=None):
+def encode(files, box, audio, out):
     ff = shutil.which('ffmpeg')
     if not ff:
         import imageio_ffmpeg
@@ -237,8 +208,6 @@ def encode(files, box, audio, out, eyes=None):
         backdrop = ImageOps.fit(original, (W, H)).filter(ImageFilter.GaussianBlur(36))
     plates = [frame_photo(original, geometry, backdrop)]
     plates.extend(frame_photo(read(p), geometry, backdrop) for p in files[1:])
-    if eyes:
-        plates[3] = gaze_only(plates[0], plates[3], geometry, eyes)
     out.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         video = Path(temp) / 'relay.mp4'
@@ -267,9 +236,6 @@ def run(args):
     work.mkdir(parents=True, exist_ok=True)
     source, state_path, receipt = work/'original.img', work/'state.json', work/'done.json'
     face = parse_face(args.face) if args.face else None
-    eyes = [parse_face(value, '--eye') for value in args.eye or []]
-    if len(eyes) > 2:
-        raise ValueError('--eye 每只可见眼睛各传一次，最多两次。')
     if not state_path.exists():
         if not args.source or out.exists():
             raise ValueError('首次运行请给出 --source 原照和新的 --job 目录。')
@@ -296,10 +262,7 @@ def run(args):
         raise ValueError('原照、主角或脸框发生变化，请用新 --job，避免串图。')
     if face:
         state['face'] = face
-    if eyes:
-        state['eyes'] = eyes
-    elif args.clear_eyes:
-        state.pop('eyes', None)
+    state.pop('eyes', None)  # Previous jobs may still hold an obsolete eye crop.
     write_json(state_path, state)
 
     slots = {i: work/f'look-{i}.img' for i in range(1, 7)}
@@ -330,24 +293,25 @@ def run(args):
     if args.audio:
         save_copy(args.audio, track)
     audio = track if track.exists() else None
-    pending = [request(i, state['subject'], state['kind']) for i in slots if i not in keys or i in errors]
+    # A targeted correction must keep the previous still and video until a replacement is ready.
+    wanted = [args.retry] if args.retry else [i for i in slots if i not in keys or i in errors]
+    pending = [request(i, state['subject'], state['kind']) for i in wanted]
     if pending:
+        action = (f'只用图1重做第 {args.retry} 张，验收后用同一 --job 和 --add {args.retry} 新图片路径替换，保留其余照片。'
+                  if args.retry else '所有编号都用同一张图1。一次提交全部未发起的独立任务，已提交的查进度，收齐六张后合成。')
         return dict(status='needs_images', model_preference='Seedream 5.0 Pro',
                     style='original', kind=state['kind'], reference_path=str(source),
                     batch_size=len(pending), pending=pending, errors=errors,
-                    next_action='所有编号都用同一张图1。一次提交全部未发起的独立任务，已提交的查进度，收齐六张后合成。',
+                    next_action=action,
                     publish_file_paths=[])
 
     inputs = [source, *slots.values()]
     fingerprint = [keys[i] for i in range(7)] + [digest(audio) if audio else None, state['face']]
-    if state.get('eyes'):
-        fingerprint.append(state['eyes'])
     if not (receipt.is_file() and out.is_file()
             and json.loads(receipt.read_text(encoding='utf-8')) == fingerprint):
-        encode(inputs, state['face'], audio, out, state.get('eyes'))
+        encode(inputs, state['face'], audio, out)
         write_json(receipt, fingerprint)
-    return dict(status='success', kind=state['kind'], style='original', gaze_mask=bool(state.get('eyes')),
-                size=[W, H], fps=FPS, frames=FRAMES, seconds=FRAMES/FPS,
+    return dict(status='success', kind=state['kind'], style='original', size=[W, H], fps=FPS, frames=FRAMES, seconds=FRAMES/FPS,
                 cut_frames=CUTS, audio=bool(audio), publish_file_paths=[str(out)])
 
 
@@ -356,14 +320,12 @@ if __name__ == '__main__':
     parser.add_argument('--job', required=True, type=Path, help='本次独立工作目录，可续接')
     parser.add_argument('--source', type=Path, help='首次运行提供原图')
     parser.add_argument('--face', help='原图正向显示时脸框的归一化 cx,cy,w,h')
-    gaze = parser.add_mutually_exclusive_group()
-    gaze.add_argument('--eye', action='append', help='仅第3张，原图可见眼睛的归一化 cx,cy,w,h，每眼一个框')
-    gaze.add_argument('--clear-eyes', action='store_true', help='清除已保存的眼框，使用验收过的完整第3张')
     parser.add_argument('--kind', choices=KINDS, help='人物 person，猫 cat，狗 dog，其他宠物 pet')
     parser.add_argument('--subject', '--person', help='主角的位置、物种和辨识特征')
     parser.add_argument('--style', choices=('original',), help=argparse.SUPPRESS)
     parser.add_argument('--audio', type=Path, help='可选，本次用户指定的本地音频或含声视频')
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--retry', type=int, choices=range(1, 7), help='仅取指定编号的重做指令，保留已有照片和成片')
     mode.add_argument('--add', action='append', nargs=2, metavar=('ID', 'FILE'))
     mode.add_argument('--looks', type=Path, nargs=6, help='按编号顺序传入六张表情照')
     args = parser.parse_args()
