@@ -1,4 +1,4 @@
-"""Plan independent portrait edits and assemble a 12.2 second emoji relay."""
+"""Request one expression at a time, then assemble a 12.2 second emoji relay."""
 
 import argparse
 from bisect import bisect_right
@@ -263,47 +263,95 @@ def run(args):
     if face:
         state['face'] = face
     state.pop('eyes', None)  # Previous jobs may still hold an obsolete eye crop.
-    write_json(state_path, state)
-
     slots = {i: work/f'look-{i}.img' for i in range(1, 7)}
-    incoming = list(enumerate(args.looks, 1)) if args.looks else args.add or []
-    ids = [int(i) for i, _ in incoming]
-    if len(ids) != len(set(ids)) or any(i not in slots for i in ids):
-        raise ValueError('--add 需用 1 到 6 的编号，同一次提交不能重复。')
     keys = {0: state['source_hash']}
     keys.update({i: digest(path) for i, path in slots.items() if path.is_file()})
+
+    # A previous invocation may have stopped between saving a photo and updating state.
+    checkpoint = state.get('awaiting_file')
+    if checkpoint and keys.get(checkpoint['slot']) not in (None, checkpoint['old_hash']):
+        state.pop('submitted', None)
+        state.pop('retry_id', None)
+        state.pop('awaiting_file')
+
+    # Existing jobs can have gaps. Reuse valid later files instead of requesting them again.
+    def next_slot():
+        return state.get('retry_id') or next((i for i in slots if i not in keys), None)
+
+    active = next_slot()
+    if args.retry:
+        if state.get('submitted'):
+            raise ValueError('当前任务仍在处理，先查询已有任务的结果。')
+        if active is not None and args.retry != active:
+            raise ValueError(f'先完成第 {active} 张，再修正其他编号。')
+        active = state['retry_id'] = args.retry
+        state['awaiting_file'] = dict(slot=active, old_hash=keys.get(active))
+
+    if args.submitted or args.failed:
+        number, task_id = (args.submitted or args.failed)[0]
+        if int(number) != active or not task_id.strip():
+            raise ValueError('任务编号必须对应当前表情，且需要有效的宿主任务 ID。')
+        if args.submitted:
+            if state.get('submitted') not in (None, task_id):
+                raise ValueError('这个编号已有运行中的任务，请先查询进度，不要重复提交。')
+            state['submitted'] = task_id
+            state['awaiting_file'] = dict(slot=active, old_hash=keys.get(active))
+        else:
+            if state.get('submitted') != task_id:
+                raise ValueError('任务 ID 与当前记录不符，不能解除等待。')
+            state.pop('submitted')
+
     errors = {}
-    for i, (_, file) in zip(ids, incoming):
-        try:
-            path = Path(file)
-            key = digest(path)
-            if keys.get(i) == key:
-                continue
-            if key in keys.values():
-                raise ValueError('与原照或其他编号文件相同，请检查素材。')
-            iw, ih = read(path).size
-            w, h = state['size']
-            if abs(iw*h/(ih*w)-1) > .03:
-                raise ValueError('与原照比例不符，请取同构图单张照片。')
-            save_copy(path, slots[i])
-            keys[i] = key
-        except (OSError, ValueError, Image.DecompressionBombError) as exc:
-            errors[i] = str(exc)
+    if args.add:
+        number, file = args.add[0]
+        i = int(number)
+        if i not in slots:
+            raise ValueError('表情编号应为 1 至 6。')
+        path = Path(file)
+        if i != active:
+            # A repeated delivery of an accepted photo cannot advance another step.
+            if i not in keys or digest(path) != keys[i]:
+                if active is None:
+                    raise ValueError(f'六张已完成。更正已有照片请先用 --retry {i}。')
+                raise ValueError(f'请先完成第 {active} 张。当前不能接收第 {i} 张。')
+        else:
+            try:
+                key = digest(path)
+                if key in keys.values():
+                    raise ValueError('文件与原照或已收照片重复，请确认本次成图。')
+                iw, ih = read(path).size
+                w, h = state['size']
+                if abs(iw*h/(ih*w)-1) > .03:
+                    raise ValueError('与原照比例不符，请取同构图单张照片。')
+                save_copy(path, slots[i])
+                keys[i] = key
+                state.pop('submitted', None)
+                state.pop('retry_id', None)
+                state.pop('awaiting_file', None)
+                active = next_slot()
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                errors[i] = str(exc)
+    write_json(state_path, state)
     track = work/'track.media'
     if args.audio:
         save_copy(args.audio, track)
     audio = track if track.exists() else None
-    # A targeted correction must keep the previous still and video until a replacement is ready.
-    wanted = [args.retry] if args.retry else [i for i in slots if i not in keys or i in errors]
-    pending = [request(i, state['subject'], state['kind']) for i in wanted]
-    if pending:
-        action = (f'只用图1重做第 {args.retry} 张，验收后用同一 --job 和 --add {args.retry} 新图片路径替换，保留其余照片。'
-                  if args.retry else '所有编号都用同一张图1。一次提交全部未发起的独立任务，已提交的查进度，收齐六张后合成。')
-        return dict(status='needs_images', model_preference='Seedream 5.0 Pro',
-                    style='original', kind=state['kind'], reference_path=str(source),
-                    batch_size=len(pending), pending=pending, errors=errors,
-                    next_action=action,
-                    publish_file_paths=[])
+    if active is not None:
+        task_id = state.get('submitted')
+        if errors:
+            action = f'第 {active} 张未验收，先处理 errors，检查已有结果，禁止推进或重复发起。'
+        elif task_id:
+            action = f'只查询第 {active} 张的任务。拿到成图并验收后用 --add {active} 图片路径保存。'
+        else:
+            action = (f'只用图1生成第 {active} 张。等待完成并验收，使用同一 --job 和 --add {active} 图片路径保存。'
+                      '保存成功后按新的返回值继续。')
+        return dict(status='waiting_image' if task_id else 'needs_images',
+                    model_preference='Seedream 5.0 Pro', style='original', kind=state['kind'],
+                    reference_path=str(source), active_id=active, task_id=task_id,
+                    completed=[i for i in slots if i in keys and i != active],
+                    batch_size=0 if task_id else 1,
+                    pending=[] if task_id else [request(active, state['subject'], state['kind'])],
+                    errors=errors, next_action=action, publish_file_paths=[])
 
     inputs = [source, *slots.values()]
     fingerprint = [keys[i] for i in range(7)] + [digest(audio) if audio else None, state['face']]
@@ -326,10 +374,13 @@ if __name__ == '__main__':
     parser.add_argument('--audio', type=Path, help='可选，本次用户指定的本地音频或含声视频')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--retry', type=int, choices=range(1, 7), help='仅取指定编号的重做指令，保留已有照片和成片')
-    mode.add_argument('--add', action='append', nargs=2, metavar=('ID', 'FILE'))
-    mode.add_argument('--looks', type=Path, nargs=6, help='按编号顺序传入六张表情照')
+    mode.add_argument('--add', action='append', nargs=2, metavar=('ID', 'FILE'), help='仅接收当前编号的成图')
+    mode.add_argument('--submitted', action='append', nargs=2, metavar=('ID', 'TASK'), help='登记当前异步任务，等待成图')
+    mode.add_argument('--failed', action='append', nargs=2, metavar=('ID', 'TASK'), help='确认任务终止后解除等待，仍停在本张')
     args = parser.parse_args()
     try:
+        if len(args.add or args.submitted or args.failed or []) > 1:
+            raise ValueError('每次只处理当前一张。请等本张完成后再继续。')
         print(json.dumps(run(args), ensure_ascii=False))
     except (OSError, ImportError, ValueError, RuntimeError, Image.DecompressionBombError) as err:
         print(json.dumps(dict(status='failed', error=str(err), publish_file_paths=[]), ensure_ascii=False))

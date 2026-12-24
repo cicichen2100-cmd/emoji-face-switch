@@ -1,4 +1,4 @@
 interface:
   display_name: "表情接力 · 人物和宠物"
-  short_description: "从一张人物或宠物原照直接生成六种表情，跟着贴纸切换成竖屏视频"
-  default_prompt: "用 $emoji-face-switch 保持图1人物或宠物的原比例，一次生成六种表情并合成表情接力视频。"
+  short_description: "用同一张人物或宠物原照逐张生成六种表情，配合贴纸切换成竖屏视频"
+  default_prompt: "用 $emoji-face-switch 保留图1人物或宠物的原比例，生成好一张表情再生成下一张，六张齐后合成视频。"
